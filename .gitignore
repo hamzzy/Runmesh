@@ -1,0 +1,15 @@
+.DS_Store
+
+# Rust
+/target/
+**/target/
+
+# Editors
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS / temp files
+*.log
+*.tmp
