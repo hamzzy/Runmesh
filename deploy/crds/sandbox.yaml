@@ -1,0 +1,50 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: sandboxes.fabric.runtime
+spec:
+  group: fabric.runtime
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                image:
+                  type: string
+                runtimeClass:
+                  type: string
+                cpu:
+                  type: string
+                memory:
+                  type: string
+                tenantId:
+                  type: string
+                tools:
+                  type: array
+                  items:
+                    type: string
+            status:
+              type: object
+              properties:
+                phase:
+                  type: string
+                nodeId:
+                  type: string
+                ip:
+                  type: string
+                lastTransitionTime:
+                  type: string
+                  format: date-time
+  scope: Namespaced
+  names:
+    plural: sandboxes
+    singular: sandbox
+    kind: Sandbox
+    shortNames:
+      - sb

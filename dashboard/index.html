@@ -1,0 +1,1045 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fabric Control Room</title>
+    <meta name="description" content="Live control room for Fabric sandboxes, nodes, runtimes, and warm-pool health.">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --paper: #f5efe1;
+            --ink: #111827;
+            --muted: #5b6472;
+            --panel: rgba(255, 252, 245, 0.78);
+            --panel-strong: #fffaf0;
+            --border: rgba(17, 24, 39, 0.12);
+            --shadow: 0 24px 60px rgba(17, 24, 39, 0.12);
+            --navy: #16324f;
+            --teal: #0f766e;
+            --teal-soft: rgba(15, 118, 110, 0.12);
+            --coral: #c8553d;
+            --coral-soft: rgba(200, 85, 61, 0.12);
+            --gold: #c08a1a;
+            --gold-soft: rgba(192, 138, 26, 0.12);
+            --sky: #4b7bec;
+            --sky-soft: rgba(75, 123, 236, 0.12);
+            --slate: #d8d2c3;
+            --radius: 24px;
+            --radius-sm: 16px;
+            --mono: "IBM Plex Mono", monospace;
+            --sans: "Space Grotesk", sans-serif;
+        }
+
+        * { box-sizing: border-box; }
+        html, body { margin: 0; min-height: 100%; }
+        body {
+            font-family: var(--sans);
+            color: var(--ink);
+            background:
+                radial-gradient(circle at top left, rgba(75, 123, 236, 0.14), transparent 26%),
+                radial-gradient(circle at top right, rgba(15, 118, 110, 0.16), transparent 22%),
+                linear-gradient(180deg, #f9f4e7 0%, var(--paper) 100%);
+        }
+
+        .frame {
+            width: min(1360px, calc(100vw - 32px));
+            margin: 24px auto 48px;
+            display: grid;
+            gap: 18px;
+        }
+
+        .hero {
+            background: linear-gradient(135deg, rgba(22, 50, 79, 0.96), rgba(20, 91, 124, 0.92));
+            color: white;
+            border-radius: 32px;
+            padding: 28px;
+            box-shadow: var(--shadow);
+            position: relative;
+            overflow: hidden;
+        }
+
+        .hero::after {
+            content: "";
+            position: absolute;
+            inset: auto -8% -40% auto;
+            width: 420px;
+            height: 420px;
+            border-radius: 999px;
+            background: radial-gradient(circle, rgba(255,255,255,0.14), transparent 64%);
+        }
+
+        .hero-grid {
+            display: grid;
+            grid-template-columns: 1.4fr 1fr;
+            gap: 20px;
+            position: relative;
+            z-index: 1;
+        }
+
+        .eyebrow {
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            font-family: var(--mono);
+            font-size: 12px;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: rgba(255,255,255,0.78);
+            margin-bottom: 14px;
+        }
+
+        .live-dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 999px;
+            background: #7ef0be;
+            box-shadow: 0 0 0 8px rgba(126, 240, 190, 0.16);
+        }
+
+        h1 {
+            margin: 0 0 10px;
+            font-size: clamp(2rem, 4vw, 3.8rem);
+            line-height: 0.95;
+            letter-spacing: -0.05em;
+        }
+
+        .hero p {
+            margin: 0;
+            max-width: 60ch;
+            color: rgba(255,255,255,0.82);
+            font-size: 1rem;
+        }
+
+        .status-stack {
+            display: grid;
+            gap: 14px;
+        }
+
+        .status-card,
+        .panel {
+            background: var(--panel);
+            backdrop-filter: blur(16px);
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            box-shadow: var(--shadow);
+        }
+
+        .status-card {
+            padding: 18px;
+            color: white;
+            background: rgba(255,255,255,0.08);
+            border-color: rgba(255,255,255,0.16);
+        }
+
+        .status-label,
+        .section-label {
+            font-family: var(--mono);
+            font-size: 12px;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+        }
+
+        .status-value {
+            margin-top: 8px;
+            font-size: 1.25rem;
+            font-weight: 700;
+        }
+
+        .status-meta {
+            margin-top: 6px;
+            color: rgba(255,255,255,0.74);
+            font-size: 0.92rem;
+        }
+
+        .summary-grid,
+        .content-grid {
+            display: grid;
+            gap: 18px;
+        }
+
+        .summary-grid {
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+
+        .tile {
+            padding: 18px;
+        }
+
+        .tile .value {
+            margin-top: 14px;
+            font-size: 2rem;
+            font-weight: 700;
+            letter-spacing: -0.05em;
+        }
+
+        .tile .meta {
+            margin-top: 8px;
+            font-size: 0.92rem;
+            color: var(--muted);
+        }
+
+        .content-grid {
+            grid-template-columns: minmax(0, 1.35fr) minmax(360px, 0.9fr);
+            align-items: start;
+        }
+
+        .panel-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 12px;
+            margin-bottom: 18px;
+        }
+
+        .panel-title {
+            margin: 6px 0 0;
+            font-size: 1.45rem;
+            letter-spacing: -0.04em;
+        }
+
+        .panel-sub {
+            margin: 8px 0 0;
+            color: var(--muted);
+            font-size: 0.95rem;
+        }
+
+        .panel-body {
+            padding: 22px;
+        }
+
+        .banner-list {
+            display: grid;
+            gap: 10px;
+        }
+
+        .banner {
+            padding: 14px 16px;
+            border-radius: 18px;
+            border: 1px solid rgba(200, 85, 61, 0.22);
+            background: rgba(200, 85, 61, 0.08);
+            color: #7d301f;
+            font-size: 0.95rem;
+        }
+
+        .node-grid {
+            display: grid;
+            gap: 14px;
+        }
+
+        .node-card {
+            border: 1px solid var(--border);
+            border-radius: 20px;
+            background: var(--panel-strong);
+            padding: 18px;
+            display: grid;
+            gap: 14px;
+        }
+
+        .node-top {
+            display: flex;
+            justify-content: space-between;
+            gap: 12px;
+            align-items: flex-start;
+        }
+
+        .node-id {
+            font-size: 1.05rem;
+            font-weight: 700;
+        }
+
+        .node-addr,
+        .mono {
+            font-family: var(--mono);
+        }
+
+        .node-addr {
+            margin-top: 4px;
+            color: var(--muted);
+            font-size: 0.82rem;
+            word-break: break-all;
+        }
+
+        .badge-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        .badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            border-radius: 999px;
+            padding: 6px 11px;
+            font-size: 0.76rem;
+            font-family: var(--mono);
+            border: 1px solid transparent;
+            background: white;
+        }
+
+        .badge.online {
+            background: var(--teal-soft);
+            color: var(--teal);
+            border-color: rgba(15, 118, 110, 0.18);
+        }
+
+        .badge.stale {
+            background: var(--gold-soft);
+            color: #8a5a00;
+            border-color: rgba(192, 138, 26, 0.2);
+        }
+
+        .badge.runtime {
+            background: rgba(75, 123, 236, 0.08);
+            color: var(--sky);
+            border-color: rgba(75, 123, 236, 0.16);
+        }
+
+        .meters {
+            display: grid;
+            gap: 10px;
+        }
+
+        .meter-head {
+            display: flex;
+            justify-content: space-between;
+            gap: 10px;
+            font-size: 0.88rem;
+        }
+
+        .meter-label {
+            color: var(--muted);
+        }
+
+        .bar {
+            height: 10px;
+            border-radius: 999px;
+            background: rgba(17, 24, 39, 0.08);
+            overflow: hidden;
+        }
+
+        .bar > span {
+            display: block;
+            height: 100%;
+            border-radius: inherit;
+            background: linear-gradient(90deg, var(--sky), var(--teal));
+        }
+
+        .mini-stats {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+        }
+
+        .mini-stat {
+            padding: 12px 14px;
+            border-radius: 16px;
+            background: rgba(17, 24, 39, 0.04);
+        }
+
+        .mini-stat strong {
+            display: block;
+            font-size: 1rem;
+        }
+
+        .mini-stat span {
+            font-size: 0.8rem;
+            color: var(--muted);
+        }
+
+        .form-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+        }
+
+        label {
+            display: grid;
+            gap: 7px;
+            font-size: 0.86rem;
+            color: var(--muted);
+        }
+
+        input,
+        select,
+        button {
+            font: inherit;
+        }
+
+        input,
+        select {
+            width: 100%;
+            border-radius: 14px;
+            border: 1px solid rgba(17, 24, 39, 0.14);
+            background: white;
+            padding: 12px 14px;
+            color: var(--ink);
+        }
+
+        input:focus,
+        select:focus {
+            outline: 2px solid rgba(75, 123, 236, 0.22);
+            border-color: rgba(75, 123, 236, 0.4);
+        }
+
+        .form-actions {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin-top: 16px;
+        }
+
+        .primary-btn {
+            border: 0;
+            border-radius: 16px;
+            padding: 13px 18px;
+            background: linear-gradient(135deg, var(--navy), #1f5f8b);
+            color: white;
+            font-weight: 700;
+            cursor: pointer;
+            box-shadow: 0 14px 24px rgba(22, 50, 79, 0.16);
+        }
+
+        .primary-btn:disabled {
+            cursor: wait;
+            opacity: 0.72;
+        }
+
+        .helper-text {
+            color: var(--muted);
+            font-size: 0.88rem;
+        }
+
+        .table-wrap {
+            overflow: auto;
+            border: 1px solid var(--border);
+            border-radius: 20px;
+            background: var(--panel-strong);
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            min-width: 760px;
+        }
+
+        th,
+        td {
+            padding: 14px 16px;
+            text-align: left;
+            border-bottom: 1px solid rgba(17, 24, 39, 0.08);
+            font-size: 0.92rem;
+            vertical-align: top;
+        }
+
+        th {
+            font-family: var(--mono);
+            font-size: 0.75rem;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: var(--muted);
+            background: rgba(17, 24, 39, 0.03);
+        }
+
+        tr:last-child td {
+            border-bottom: 0;
+        }
+
+        .status-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 10px;
+            border-radius: 999px;
+            font-size: 0.76rem;
+            font-family: var(--mono);
+            background: rgba(17, 24, 39, 0.06);
+        }
+
+        .status-pill.running,
+        .status-pill.online {
+            background: var(--teal-soft);
+            color: var(--teal);
+        }
+
+        .status-pill.pending,
+        .status-pill.starting,
+        .status-pill.warm {
+            background: var(--gold-soft);
+            color: #8a5a00;
+        }
+
+        .status-pill.error,
+        .status-pill.failed {
+            background: var(--coral-soft);
+            color: var(--coral);
+        }
+
+        .status-pill.stopped,
+        .status-pill.stopping,
+        .status-pill.stale {
+            background: rgba(17, 24, 39, 0.08);
+            color: var(--muted);
+        }
+
+        .runtime-cluster,
+        .warm-grid,
+        .event-list {
+            display: grid;
+            gap: 12px;
+        }
+
+        .runtime-list {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        .runtime-chip {
+            border-radius: 999px;
+            padding: 7px 11px;
+            background: rgba(75, 123, 236, 0.08);
+            border: 1px solid rgba(75, 123, 236, 0.16);
+            color: var(--sky);
+            font-family: var(--mono);
+            font-size: 0.76rem;
+        }
+
+        .warm-card,
+        .event-item {
+            padding: 14px 16px;
+            border-radius: 18px;
+            background: var(--panel-strong);
+            border: 1px solid var(--border);
+        }
+
+        .event-item strong {
+            display: block;
+            margin-bottom: 4px;
+        }
+
+        .empty {
+            padding: 22px;
+            border-radius: 18px;
+            background: rgba(17, 24, 39, 0.04);
+            color: var(--muted);
+        }
+
+        @media (max-width: 1100px) {
+            .hero-grid,
+            .content-grid,
+            .summary-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        @media (max-width: 760px) {
+            .frame {
+                width: min(100vw - 16px, 1360px);
+                margin: 12px auto 28px;
+            }
+
+            .hero,
+            .panel-body,
+            .tile {
+                padding: 18px;
+            }
+
+            .form-grid,
+            .mini-stats {
+                grid-template-columns: 1fr;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="frame">
+        <section class="hero">
+            <div class="hero-grid">
+                <div>
+                    <div class="eyebrow"><span class="live-dot" id="hero-dot"></span> fabric / live control room</div>
+                    <h1>Observe real nodes, real sandboxes, real drift.</h1>
+                    <p>The dashboard now reads the control-plane REST and WebSocket APIs directly, so node registration gaps, warm-pool backlog, and runtime coverage show up as they actually exist.</p>
+                </div>
+                <div class="status-stack">
+                    <div class="status-card">
+                        <div class="status-label">API</div>
+                        <div class="status-value" id="api-status">Connecting</div>
+                        <div class="status-meta" id="api-meta">Trying to reach cluster state endpoint</div>
+                    </div>
+                    <div class="status-card">
+                        <div class="status-label">WebSocket</div>
+                        <div class="status-value" id="ws-status">Idle</div>
+                        <div class="status-meta" id="ws-meta">Waiting for live updates</div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="summary-grid">
+            <article class="panel tile">
+                <div class="section-label">Nodes</div>
+                <div class="value" id="summary-nodes">0</div>
+                <div class="meta" id="summary-node-meta">No registered workers</div>
+            </article>
+            <article class="panel tile">
+                <div class="section-label">Sandboxes</div>
+                <div class="value" id="summary-sandboxes">0</div>
+                <div class="meta" id="summary-sandbox-meta">No active workloads</div>
+            </article>
+            <article class="panel tile">
+                <div class="section-label">Warm Pool</div>
+                <div class="value" id="summary-warm">0</div>
+                <div class="meta" id="summary-warm-meta">No cached sandboxes</div>
+            </article>
+            <article class="panel tile">
+                <div class="section-label">Capacity</div>
+                <div class="value" id="summary-capacity">0%</div>
+                <div class="meta" id="summary-capacity-meta">CPU usage across all nodes</div>
+            </article>
+        </section>
+
+        <section class="content-grid">
+            <div class="panel">
+                <div class="panel-body">
+                    <div class="panel-header">
+                        <div>
+                            <div class="section-label">Cluster Warnings</div>
+                            <h2 class="panel-title">Health and scheduling pressure</h2>
+                            <p class="panel-sub">Warnings are computed from live control-plane state instead of static mock data.</p>
+                        </div>
+                        <div class="helper-text mono" id="last-sync">never</div>
+                    </div>
+                    <div class="banner-list" id="warning-list"></div>
+                </div>
+            </div>
+
+            <div class="panel">
+                <div class="panel-body">
+                    <div class="panel-header">
+                        <div>
+                            <div class="section-label">Launch</div>
+                            <h2 class="panel-title">Create sandbox</h2>
+                            <p class="panel-sub">This submits to the control plane’s real create endpoint.</p>
+                        </div>
+                    </div>
+                    <form id="create-form">
+                        <div class="form-grid">
+                            <label>Image
+                                <input id="form-image" name="image" value="docker.io/library/python:3.11" required>
+                            </label>
+                            <label>Runtime class
+                                <select id="form-runtime" name="runtime_class"></select>
+                            </label>
+                            <label>Tenant
+                                <input id="form-tenant" name="tenant_id" value="ui">
+                            </label>
+                            <label>TTL seconds
+                                <input id="form-ttl" name="ttl" type="number" min="0" step="1" value="0">
+                            </label>
+                            <label>CPU
+                                <input id="form-cpu" name="cpu" value="500m">
+                            </label>
+                            <label>Memory
+                                <input id="form-memory" name="memory" value="512Mi">
+                            </label>
+                        </div>
+                        <div class="form-actions">
+                            <button class="primary-btn" id="create-button" type="submit">Create sandbox</button>
+                            <div class="helper-text" id="create-feedback">Ready to submit a real scheduling request.</div>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
+            <div class="panel">
+                <div class="panel-body">
+                    <div class="panel-header">
+                        <div>
+                            <div class="section-label">Nodes</div>
+                            <h2 class="panel-title">Registered execution nodes</h2>
+                            <p class="panel-sub">Node cards surface runtime coverage, heartbeat age, and advertised capacity.</p>
+                        </div>
+                    </div>
+                    <div class="node-grid" id="node-grid"></div>
+                </div>
+            </div>
+
+            <div class="panel">
+                <div class="panel-body">
+                    <div class="panel-header">
+                        <div>
+                            <div class="section-label">Runtime Surface</div>
+                            <h2 class="panel-title">What the cluster can run</h2>
+                            <p class="panel-sub">Available runtime classes are aggregated from node registration and active sandboxes.</p>
+                        </div>
+                    </div>
+                    <div class="runtime-cluster">
+                        <div class="runtime-list" id="runtime-list"></div>
+                        <div class="warm-grid" id="warm-grid"></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="panel">
+                <div class="panel-body">
+                    <div class="panel-header">
+                        <div>
+                            <div class="section-label">Sandboxes</div>
+                            <h2 class="panel-title">Live workload table</h2>
+                            <p class="panel-sub">Backed by the control plane’s stored sandbox metadata and status keys.</p>
+                        </div>
+                    </div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>ID</th>
+                                    <th>Status</th>
+                                    <th>Runtime</th>
+                                    <th>Image</th>
+                                    <th>Node</th>
+                                    <th>Tenant</th>
+                                    <th>Resources</th>
+                                    <th>Expiry</th>
+                                </tr>
+                            </thead>
+                            <tbody id="sandbox-body"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <div class="panel">
+                <div class="panel-body">
+                    <div class="panel-header">
+                        <div>
+                            <div class="section-label">Feed</div>
+                            <h2 class="panel-title">Control-plane event notes</h2>
+                            <p class="panel-sub">Small timeline derived from refreshes, WebSocket reconnects, and create requests.</p>
+                        </div>
+                    </div>
+                    <div class="event-list" id="event-list"></div>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <script>
+        const currentPort = window.location.port ? Number(window.location.port) : null;
+        const restPort = currentPort === 8080 ? 8081 : currentPort;
+        const apiBase = currentPort
+            ? `${window.location.protocol}//${window.location.hostname}${restPort ? `:${restPort}` : ""}/api/v1`
+            : `${window.location.origin}/api/v1`;
+        const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
+        const wsUrl = currentPort
+            ? `${wsProto}//${window.location.hostname}${restPort ? `:${restPort}` : ""}/api/v1/ws`
+            : `${wsProto}//${window.location.host}/api/v1/ws`;
+
+        const state = {
+            cluster: null,
+            events: []
+        };
+
+        let socket = null;
+
+        function addEvent(title, detail) {
+            state.events.unshift({
+                title,
+                detail,
+                at: new Date()
+            });
+            state.events = state.events.slice(0, 8);
+            renderEvents();
+        }
+
+        function renderEvents() {
+            const root = document.getElementById("event-list");
+            if (!state.events.length) {
+                root.innerHTML = `<div class="empty">No control-plane events captured yet.</div>`;
+                return;
+            }
+            root.innerHTML = state.events.map(event => `
+                <div class="event-item">
+                    <strong>${escapeHtml(event.title)}</strong>
+                    <div>${escapeHtml(event.detail)}</div>
+                    <div class="helper-text mono">${event.at.toLocaleTimeString()}</div>
+                </div>
+            `).join("");
+        }
+
+        function escapeHtml(value) {
+            return String(value ?? "")
+                .replaceAll("&", "&amp;")
+                .replaceAll("<", "&lt;")
+                .replaceAll(">", "&gt;")
+                .replaceAll("\"", "&quot;");
+        }
+
+        function updateConnectionCard(kind, online, detail) {
+            const dot = document.getElementById("hero-dot");
+            if (kind === "api") {
+                document.getElementById("api-status").textContent = online ? "Online" : "Offline";
+                document.getElementById("api-meta").textContent = detail;
+            } else {
+                document.getElementById("ws-status").textContent = online ? "Streaming" : "Disconnected";
+                document.getElementById("ws-meta").textContent = detail;
+            }
+
+            const apiOnline = document.getElementById("api-status").textContent === "Online";
+            const wsOnline = document.getElementById("ws-status").textContent === "Streaming";
+            dot.style.background = apiOnline && wsOnline ? "#7ef0be" : "#f3bf62";
+            dot.style.boxShadow = apiOnline && wsOnline
+                ? "0 0 0 8px rgba(126, 240, 190, 0.16)"
+                : "0 0 0 8px rgba(243, 191, 98, 0.18)";
+        }
+
+        function formatRelativeEpoch(epoch) {
+            if (!epoch) return "none";
+            const date = new Date(epoch * 1000);
+            const diffMs = date.getTime() - Date.now();
+            const diffSec = Math.round(diffMs / 1000);
+            if (Math.abs(diffSec) < 60) return `${diffSec}s`;
+            const diffMin = Math.round(diffSec / 60);
+            if (Math.abs(diffMin) < 60) return `${diffMin}m`;
+            const diffHr = Math.round(diffMin / 60);
+            return `${diffHr}h`;
+        }
+
+        function formatPercent(value) {
+            return `${Number(value || 0).toFixed(1)}%`;
+        }
+
+        function renderWarnings(cluster) {
+            const root = document.getElementById("warning-list");
+            if (!cluster.warnings || !cluster.warnings.length) {
+                root.innerHTML = `<div class="banner" style="border-color: rgba(15,118,110,0.22); background: rgba(15,118,110,0.08); color: #0f766e;">Cluster state looks consistent right now. No warnings from the control plane.</div>`;
+                return;
+            }
+            root.innerHTML = cluster.warnings.map(warning => `<div class="banner">${escapeHtml(warning)}</div>`).join("");
+        }
+
+        function renderSummary(cluster) {
+            const summary = cluster.summary || {};
+            document.getElementById("summary-nodes").textContent = summary.online_nodes ?? 0;
+            document.getElementById("summary-node-meta").textContent = `${summary.stale_nodes ?? 0} stale`;
+            document.getElementById("summary-sandboxes").textContent = summary.total_sandboxes ?? 0;
+            document.getElementById("summary-sandbox-meta").textContent = `${summary.running_sandboxes ?? 0} running / ${summary.pending_sandboxes ?? 0} pending`;
+            document.getElementById("summary-warm").textContent = summary.warm_sandboxes ?? 0;
+            document.getElementById("summary-warm-meta").textContent = `${(cluster.warm_pool || []).length} warmed images`;
+            document.getElementById("summary-capacity").textContent = formatPercent((summary.used_cpu_millis || 0) / Math.max(summary.total_cpu_millis || 1, 1) * 100);
+            document.getElementById("summary-capacity-meta").textContent = `${summary.used_cpu_millis || 0} / ${summary.total_cpu_millis || 0} millicores used`;
+            document.getElementById("last-sync").textContent = `last sync ${new Date(cluster.generated_at).toLocaleTimeString()}`;
+        }
+
+        function renderNodes(cluster) {
+            const root = document.getElementById("node-grid");
+            if (!cluster.nodes || !cluster.nodes.length) {
+                root.innerHTML = `<div class="empty">No nodes are registered. The scheduler and warm-pool manager will have nothing to place sandboxes on until the node-agent comes online.</div>`;
+                return;
+            }
+            root.innerHTML = cluster.nodes.map(node => `
+                <article class="node-card">
+                    <div class="node-top">
+                        <div>
+                            <div class="node-id">${escapeHtml(node.id)}</div>
+                            <div class="node-addr">${escapeHtml(node.address)}</div>
+                        </div>
+                        <span class="badge ${escapeHtml(node.status)}">${escapeHtml(node.status)}</span>
+                    </div>
+                    <div class="badge-row">
+                        ${(node.runtime_classes || []).map(runtime => `<span class="badge runtime">${escapeHtml(runtime)}</span>`).join("")}
+                    </div>
+                    <div class="meters">
+                        <div>
+                            <div class="meter-head">
+                                <span class="meter-label">CPU</span>
+                                <span class="mono">${node.used_cpu_millis} / ${node.total_cpu_millis}m</span>
+                            </div>
+                            <div class="bar"><span style="width:${Math.min(node.cpu_utilization_pct || 0, 100)}%"></span></div>
+                        </div>
+                        <div>
+                            <div class="meter-head">
+                                <span class="meter-label">Memory</span>
+                                <span class="mono">${node.used_memory_mib} / ${node.total_memory_mib}Mi</span>
+                            </div>
+                            <div class="bar"><span style="width:${Math.min(node.memory_utilization_pct || 0, 100)}%"></span></div>
+                        </div>
+                    </div>
+                    <div class="mini-stats">
+                        <div class="mini-stat">
+                            <strong>${node.available_cpu_millis}m</strong>
+                            <span>available CPU</span>
+                        </div>
+                        <div class="mini-stat">
+                            <strong>${node.available_memory_mib}Mi</strong>
+                            <span>available memory</span>
+                        </div>
+                        <div class="mini-stat">
+                            <strong>${node.last_heartbeat_age_sec}s</strong>
+                            <span>heartbeat age</span>
+                        </div>
+                        <div class="mini-stat">
+                            <strong>${Object.keys(node.warm_pool_counts || {}).length}</strong>
+                            <span>warm images cached</span>
+                        </div>
+                    </div>
+                </article>
+            `).join("");
+        }
+
+        function renderRuntimeSurface(cluster) {
+            const runtimeRoot = document.getElementById("runtime-list");
+            const warmRoot = document.getElementById("warm-grid");
+            const runtimes = cluster.runtime_classes || [];
+            runtimeRoot.innerHTML = runtimes.length
+                ? runtimes.map(runtime => `<span class="runtime-chip">${escapeHtml(runtime)}</span>`).join("")
+                : `<div class="empty">No runtime classes are visible because no nodes have registered yet.</div>`;
+
+            if (!cluster.warm_pool || !cluster.warm_pool.length) {
+                warmRoot.innerHTML = `<div class="empty">Warm pool is empty right now.</div>`;
+                return;
+            }
+            warmRoot.innerHTML = cluster.warm_pool.map(entry => `
+                <div class="warm-card">
+                    <div class="section-label">Warm image</div>
+                    <div style="font-weight:700; margin-top:8px;">${escapeHtml(entry.image)}</div>
+                    <div class="helper-text">${entry.count} ready sandbox${entry.count === 1 ? "" : "es"}</div>
+                </div>
+            `).join("");
+        }
+
+        function renderSandboxes(cluster) {
+            const root = document.getElementById("sandbox-body");
+            if (!cluster.sandboxes || !cluster.sandboxes.length) {
+                root.innerHTML = `<tr><td colspan="8"><div class="empty">No sandboxes have been created yet.</div></td></tr>`;
+                return;
+            }
+            root.innerHTML = cluster.sandboxes.map(sb => `
+                <tr>
+                    <td class="mono">${escapeHtml(sb.id)}</td>
+                    <td><span class="status-pill ${escapeHtml((sb.status || "").toLowerCase())}">${escapeHtml((sb.status || "unknown").toLowerCase())}</span></td>
+                    <td>${escapeHtml(sb.runtime_class || "unknown")}</td>
+                    <td class="mono">${escapeHtml(sb.image || "unknown")}</td>
+                    <td>${escapeHtml(sb.node || "unassigned")}</td>
+                    <td>${escapeHtml(sb.tenant || "unknown")}</td>
+                    <td class="mono">${escapeHtml(sb.cpu || "-")} / ${escapeHtml(sb.memory || "-")}</td>
+                    <td class="mono">${sb.expires_at ? formatRelativeEpoch(sb.expires_at) : "none"}</td>
+                </tr>
+            `).join("");
+        }
+
+        function renderRuntimeOptions(cluster) {
+            const select = document.getElementById("form-runtime");
+            const discovered = cluster.runtime_classes && cluster.runtime_classes.length
+                ? cluster.runtime_classes
+                : ["standard", "gvisor", "sandboxed", "firecracker", "microvm", "microsandbox"];
+            const current = select.value || "standard";
+            select.innerHTML = discovered.map(runtime => `<option value="${escapeHtml(runtime)}">${escapeHtml(runtime)}</option>`).join("");
+            if (discovered.includes(current)) {
+                select.value = current;
+            }
+        }
+
+        function applyClusterState(cluster) {
+            state.cluster = cluster;
+            renderWarnings(cluster);
+            renderSummary(cluster);
+            renderNodes(cluster);
+            renderRuntimeSurface(cluster);
+            renderSandboxes(cluster);
+            renderRuntimeOptions(cluster);
+        }
+
+        async function fetchClusterState() {
+            try {
+                const response = await fetch(`${apiBase}/clusters/state`);
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);
+                }
+                const cluster = await response.json();
+                applyClusterState(cluster);
+                updateConnectionCard("api", true, `Cluster state refreshed from ${apiBase}/clusters/state`);
+            } catch (error) {
+                updateConnectionCard("api", false, error.message || "Cluster state request failed");
+                addEvent("API refresh failed", error.message || "Unknown error");
+            }
+        }
+
+        function connectWebSocket() {
+            if (socket) socket.close();
+            socket = new WebSocket(wsUrl);
+
+            socket.onopen = () => {
+                updateConnectionCard("ws", true, "Receiving state_update broadcasts");
+                addEvent("WebSocket connected", wsUrl);
+            };
+
+            socket.onmessage = event => {
+                const payload = JSON.parse(event.data);
+                if (payload.type === "state_update" && payload.data) {
+                    applyClusterState(payload.data);
+                    updateConnectionCard("ws", true, "Live updates flowing");
+                }
+            };
+
+            socket.onclose = () => {
+                updateConnectionCard("ws", false, "Disconnected. Retrying in 5 seconds");
+                addEvent("WebSocket disconnected", "Retry scheduled");
+                setTimeout(connectWebSocket, 5000);
+            };
+
+            socket.onerror = () => {
+                socket.close();
+            };
+        }
+
+        async function createSandbox(event) {
+            event.preventDefault();
+            const button = document.getElementById("create-button");
+            const feedback = document.getElementById("create-feedback");
+            const body = {
+                image: document.getElementById("form-image").value.trim(),
+                tenant_id: document.getElementById("form-tenant").value.trim(),
+                runtime_class: document.getElementById("form-runtime").value,
+                cpu: document.getElementById("form-cpu").value.trim(),
+                memory: document.getElementById("form-memory").value.trim(),
+                ttl: Number(document.getElementById("form-ttl").value || 0)
+            };
+
+            button.disabled = true;
+            feedback.textContent = "Submitting scheduling request...";
+            try {
+                const response = await fetch(`${apiBase}/sandboxes/create`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(body)
+                });
+                if (!response.ok) {
+                    const message = await response.text();
+                    throw new Error(message || `HTTP ${response.status}`);
+                }
+                const payload = await response.json();
+                feedback.textContent = `Created ${payload.id}; waiting for scheduler and node-agent`;
+                addEvent("Sandbox requested", `${payload.id} (${body.runtime_class}, ${body.image})`);
+                await fetchClusterState();
+            } catch (error) {
+                feedback.textContent = error.message || "Create request failed";
+                addEvent("Sandbox request failed", error.message || "Unknown error");
+            } finally {
+                button.disabled = false;
+            }
+        }
+
+        document.getElementById("create-form").addEventListener("submit", createSandbox);
+
+        renderEvents();
+        fetchClusterState();
+        connectWebSocket();
+        setInterval(fetchClusterState, 15000);
+    </script>
+</body>
+</html>

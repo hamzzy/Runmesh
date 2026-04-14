@@ -1,0 +1,24 @@
+FROM rust:1.88 AS builder
+
+WORKDIR /app
+RUN apt-get update && apt-get install -y protobuf-compiler && rm -rf /var/lib/apt/lists/*
+
+COPY Cargo.toml Cargo.lock ./
+COPY node-agent/Cargo.toml node-agent/Cargo.toml
+# Cache deps before copying source
+RUN mkdir -p node-agent/src && echo 'fn main(){}' > node-agent/src/main.rs
+WORKDIR /app/node-agent
+RUN cargo build --release 2>/dev/null || true
+WORKDIR /app
+
+COPY . .
+WORKDIR /app/node-agent
+RUN touch src/main.rs && cargo build --release
+
+FROM debian:bookworm-slim
+RUN apt-get update && \
+    apt-get install -y ca-certificates containerd && \
+    rm -rf /var/lib/apt/lists/*
+COPY --from=builder /app/target/release/node-agent /usr/local/bin/node-agent
+EXPOSE 50051
+ENTRYPOINT ["node-agent"]

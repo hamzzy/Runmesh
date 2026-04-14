@@ -1,0 +1,70 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-agent
+  namespace: default
+spec:
+  selector:
+    matchLabels:
+      app: node-agent
+  template:
+    metadata:
+      labels:
+        app: node-agent
+    spec:
+      hostNetwork: true
+      tolerations:
+      - operator: Exists   # run on every node including control-plane
+      containers:
+      - name: node-agent
+        image: runtime-fabric/node-agent:v1
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: ETCD_ENDPOINTS
+          value: "http://etcd-0.etcd.default.svc.cluster.local:2379"
+        - name: NODE_ID
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        - name: NODE_ADDRESS
+          valueFrom:
+            fieldRef:
+              fieldPath: status.hostIP
+        - name: NODE_CPU_MILLIS
+          value: "4000"
+        - name: NODE_MEMORY_MIB
+          value: "8192"
+        - name: NODE_RUNTIME_CLASSES
+          value: "standard,gvisor,sandboxed,wasm"
+        - name: FABRIC_SECURITY_MODE
+          value: "off"
+        securityContext:
+          privileged: true
+        command:
+        - /bin/sh
+        - -c
+        - exec env NODE_ADDRESS="${NODE_ADDRESS}:50051" node-agent
+        ports:
+        - containerPort: 50051
+          hostPort: 50051
+          name: grpc
+        volumeMounts:
+        - name: containerd-sock
+          mountPath: /run/containerd/containerd.sock
+        - name: log-dir
+          mountPath: /var/lib/fabric
+        - name: fifo-dir
+          mountPath: /run/fabric
+      volumes:
+      - name: containerd-sock
+        hostPath:
+          path: /var/run/docker/containerd/containerd.sock
+          type: Socket
+      - name: log-dir
+        hostPath:
+          path: /var/lib/fabric
+          type: DirectoryOrCreate
+      - name: fifo-dir
+        hostPath:
+          path: /run/fabric
+          type: DirectoryOrCreate
