@@ -1,0 +1,160 @@
+syntax = "proto3";
+
+package runtime_fabric.api.v1;
+
+option go_package = "github.com/runtime-fabric/fabric/api/proto/v1";
+
+// Sandbox service definition
+service SandboxService {
+  rpc CreateSandbox(CreateSandboxRequest) returns (CreateSandboxResponse);
+  rpc StartSandbox(StartSandboxRequest) returns (StartSandboxResponse);
+  rpc StopSandbox(StopSandboxRequest) returns (StopSandboxResponse);
+  rpc DestroySandbox(DestroySandboxRequest) returns (DestroySandboxResponse);
+  rpc StreamLogs(StreamLogsRequest) returns (stream LogChunk);
+  rpc ExecCommand(ExecRequest) returns (stream ExecOutput);
+  rpc CheckpointSandbox(CheckpointRequest) returns (CheckpointResponse);
+  rpc MigrateSandbox(MigrateRequest) returns (MigrateResponse);
+  rpc TransferCheckpoint(stream CheckpointChunk) returns (TransferResponse);
+  rpc PauseSandbox(PauseSandboxRequest) returns (PauseSandboxResponse);
+  rpc ResumeSandbox(ResumeSandboxRequest) returns (ResumeSandboxResponse);
+}
+
+// Sandbox status enum
+enum SandboxStatus {
+  UNKNOWN = 0;
+  PENDING = 1;
+  STARTING = 2;
+  RUNNING = 3;
+  STOPPING = 4;
+  STOPPED = 5;
+  DESTROYED = 6;
+  ERROR = 7;
+  WARM = 8;
+}
+
+// Sandbox specification
+message SandboxSpec {
+  string image = 1;
+  string runtime_class = 2; // e.g., "standard", "sandboxed", "secure", "wasm"
+  string cpu = 3;           // e.g., "500m"
+  string memory = 4;        // e.g., "512Mi"
+  int32 ttl = 5;            // e.g., 300
+  string snapshot = 6;      // optional: base snapshot
+  string tenant_id = 7;
+  repeated string tools = 8; // list of tool identifiers to inject (e.g., "python-utils", "os-hardener")
+  string checkpoint_id = 9;  // If set, restore from this checkpoint
+  string artifact_path = 10; // Path inside sandbox to offload after completion
+  string snapshotter = 11;   // e.g., "stargz", "overlayfs" (defaults to overlayfs)
+}
+
+// Sandbox entity representing the state
+message Sandbox {
+  string id = 1;
+  SandboxSpec spec = 2;
+  SandboxStatus status = 3;
+  string node_id = 4;       // Assigned node, if any
+  string created_at = 5;
+}
+
+message CreateSandboxRequest {
+  SandboxSpec spec = 1;
+  string sandbox_id = 2; // Caller-assigned ID; node agent uses this rather than generating its own
+}
+
+message CreateSandboxResponse {
+  Sandbox sandbox = 1;
+}
+
+message StartSandboxRequest {
+  string id = 1;
+  string tenant_id = 2;
+}
+
+message StartSandboxResponse {
+  Sandbox sandbox = 1;
+}
+
+message StopSandboxRequest {
+  string id = 1;
+  string tenant_id = 2;
+}
+
+message StopSandboxResponse {
+  Sandbox sandbox = 1;
+}
+
+message DestroySandboxRequest {
+  string id = 1;
+  string tenant_id = 2;
+}
+
+message DestroySandboxResponse {
+  Sandbox sandbox = 1;
+}
+
+message StreamLogsRequest {
+  string id = 1;
+  bool follow = 2;
+  string tenant_id = 3;
+}
+
+message LogChunk {
+  bytes data = 1;
+  bool is_stderr = 2;
+}
+
+message ExecRequest {
+  string id = 1;
+  string tenant_id = 2;
+  repeated string command = 3;
+  map<string, string> env = 4;
+}
+
+message ExecOutput {
+  bytes data = 1;
+  bool is_stderr = 2;
+  int32 exit_code = 3;
+}
+
+message CheckpointRequest {
+  string id = 1;
+  string tenant_id = 2;
+}
+
+message CheckpointResponse {
+  string checkpoint_id = 1;
+}
+
+message MigrateRequest {
+  string id = 1;
+  string target_node_id = 2;
+  string tenant_id = 3;
+}
+
+message MigrateResponse {
+  bool success = 1;
+}
+
+message CheckpointChunk {
+  string id = 1;
+  bytes data = 2;
+  bool is_last = 3;
+}
+
+message TransferResponse {
+  bool success = 1;
+}
+
+message PauseSandboxRequest {
+  string id = 1;
+  string tenant_id = 2;
+}
+
+message PauseSandboxResponse {}
+
+message ResumeSandboxRequest {
+  string id = 1;
+  string tenant_id = 2;
+}
+
+message ResumeSandboxResponse {}
