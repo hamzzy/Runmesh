@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/runtime-fabric/fabric/control-plane/internal/workflow"
 	"github.com/runtime-fabric/fabric/pkg/noderegistry"
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
@@ -21,6 +22,7 @@ const warmPoolPrefix = "/fabric/warm/"
 type RESTServer struct {
 	handler     *Handler
 	broadcaster *Broadcaster
+	workflows   *workflow.Manager
 }
 
 func NewRESTServer(h *Handler) *RESTServer {
@@ -30,12 +32,20 @@ func NewRESTServer(h *Handler) *RESTServer {
 	}
 }
 
+// SetWorkflowManager enables the /api/v1/workflows endpoints. Optional — when
+// unset, those routes return 503.
+func (s *RESTServer) SetWorkflowManager(m *workflow.Manager) {
+	s.workflows = m
+}
+
 func (s *RESTServer) Serve(addr string) error {
 	mux := http.NewServeMux()
 
 	// API Routes
 	mux.HandleFunc("/api/v1/clusters/state", s.handleClusterState)
 	mux.HandleFunc("/api/v1/sandboxes/create", s.handleCreateSandbox)
+	mux.HandleFunc("/api/v1/workflows", s.handleWorkflows)
+	mux.HandleFunc("/api/v1/workflows/", s.handleWorkflowByID)
 	mux.HandleFunc("/api/v1/ws", s.handleWS)
 
 	// Serve dashboard — look in /dashboard (K8s ConfigMap mount) or beside binary.

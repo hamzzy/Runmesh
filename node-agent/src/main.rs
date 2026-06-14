@@ -120,43 +120,18 @@ impl SandboxService for NodeAgentService {
             tenant_id = spec.tenant_id,
             "CreateSandbox"
         );
-        let runtime_class = spec.runtime_class.clone();
-        if is_microsandbox_runtime(&runtime_class) {
-            runtime::microsandbox::MicrosandboxRuntime::new()
-                .create_sandbox(
-                    &sandbox_id,
-                    &spec.image,
-                    &spec.checkpoint_id,
-                    &spec.cpu,
-                    &spec.memory,
-                )
-                .await
-                .map_err(|e| Status::internal(format!("microsandbox create failed: {}", e)))?;
-        } else if is_firecracker_runtime(&runtime_class) {
-            runtime::firecracker::FirecrackerRuntime::new()
-                .create_sandbox(&sandbox_id, &spec.image, &spec.cpu, &spec.memory)
-                .await
-                .map_err(|e| Status::internal(format!("firecracker create failed: {}", e)))?;
-        } else {
-            let crt = runtime::containerd::ContainerdRuntime::new();
-            crt.pull_image(&spec.image)
-                .await
-                .map_err(|e| Status::internal(format!("pull_image failed: {}", e)))?;
-
-            // If a checkpoint_id is provided, we're restoring — the OCI spec will carry
-            // the CRIU image path annotation; otherwise this is a cold create.
-            crt.create_sandbox(
-                &sandbox_id,
-                &spec.image,
-                &spec.runtime_class,
-                &spec.checkpoint_id,
-                &spec.snapshotter,
-                &spec.cpu,
-                &spec.memory,
-            )
-            .await
-            .map_err(|e| Status::internal(format!("create_sandbox failed: {}", e)))?;
-        }
+        let runtime = runtime::runtime_for(&spec.runtime_class);
+        runtime
+            .create_sandbox(&runtime::CreateParams {
+                id: sandbox_id.clone(),
+                image: spec.image.clone(),
+                runtime_class: spec.runtime_class.clone(),
+                checkpoint_id: spec.checkpoint_id.clone(),
+                snapshotter: spec.snapshotter.clone(),
+                cpu: spec.cpu.clone(),
+                memory: spec.memory.clone(),
+            })
+            .await?;
 
         // Tool injection
         if !spec.tools.is_empty() {
@@ -176,7 +151,7 @@ impl SandboxService for NodeAgentService {
                 image: spec.image.clone(),
                 runtime_class: spec.runtime_class.clone(),
                 tenant_id: spec.tenant_id.clone(),
-                log_dir: runtime::containerd::ContainerdRuntime::log_dir(&sandbox_id),
+                log_dir: runtime.log_dir(&sandbox_id),
                 created_at: Instant::now(),
                 running: false,
                 paused: false,
@@ -207,22 +182,9 @@ impl SandboxService for NodeAgentService {
             .get_meta(&req.id)
             .map(|meta| meta.runtime_class)
             .unwrap_or_else(|| "standard".into());
-        if is_microsandbox_runtime(&runtime_class) {
-            runtime::microsandbox::MicrosandboxRuntime::new()
-                .start_sandbox(&req.id)
-                .await
-                .map_err(|e| Status::internal(format!("microsandbox start failed: {}", e)))?;
-        } else if is_firecracker_runtime(&runtime_class) {
-            runtime::firecracker::FirecrackerRuntime::new()
-                .start_sandbox(&req.id)
-                .await
-                .map_err(|e| Status::internal(format!("firecracker start failed: {}", e)))?;
-        } else {
-            runtime::containerd::ContainerdRuntime::new()
-                .start_sandbox(&req.id)
-                .await
-                .map_err(|e| Status::internal(format!("start_sandbox failed: {}", e)))?;
-        }
+        runtime::runtime_for(&runtime_class)
+            .start_sandbox(&req.id)
+            .await?;
 
         if let Some(meta) = self.mark_running(&req.id) {
             metrics::SANDBOX_STARTUP_SECONDS
@@ -247,22 +209,9 @@ impl SandboxService for NodeAgentService {
             .get_meta(&req.id)
             .map(|meta| meta.runtime_class)
             .unwrap_or_else(|| "standard".into());
-        if is_microsandbox_runtime(&runtime_class) {
-            runtime::microsandbox::MicrosandboxRuntime::new()
-                .stop_sandbox(&req.id)
-                .await
-                .map_err(|e| Status::internal(format!("microsandbox stop failed: {}", e)))?;
-        } else if is_firecracker_runtime(&runtime_class) {
-            runtime::firecracker::FirecrackerRuntime::new()
-                .stop_sandbox(&req.id)
-                .await
-                .map_err(|e| Status::internal(format!("firecracker stop failed: {}", e)))?;
-        } else {
-            runtime::containerd::ContainerdRuntime::new()
-                .stop_sandbox(&req.id)
-                .await
-                .map_err(|e| Status::internal(format!("stop_sandbox failed: {}", e)))?;
-        }
+        runtime::runtime_for(&runtime_class)
+            .stop_sandbox(&req.id)
+            .await?;
 
         Ok(Response::new(StopSandboxResponse { sandbox: None }))
     }
@@ -291,22 +240,9 @@ impl SandboxService for NodeAgentService {
             }
         }
 
-        if is_microsandbox_runtime(&runtime_class) {
-            runtime::microsandbox::MicrosandboxRuntime::new()
-                .destroy_sandbox(&req.id)
-                .await
-                .map_err(|e| Status::internal(format!("microsandbox destroy failed: {}", e)))?;
-        } else if is_firecracker_runtime(&runtime_class) {
-            runtime::firecracker::FirecrackerRuntime::new()
-                .destroy_sandbox(&req.id)
-                .await
-                .map_err(|e| Status::internal(format!("firecracker destroy failed: {}", e)))?;
-        } else {
-            runtime::containerd::ContainerdRuntime::new()
-                .destroy_sandbox(&req.id)
-                .await
-                .map_err(|e| Status::internal(format!("destroy_sandbox failed: {}", e)))?;
-        }
+        runtime::runtime_for(&runtime_class)
+            .destroy_sandbox(&req.id)
+            .await?;
 
         if let Some(meta) = self.remove_meta(&req.id) {
             metrics::SANDBOX_DESTROY_TOTAL
@@ -343,21 +279,11 @@ impl SandboxService for NodeAgentService {
             .map(|meta| meta.runtime_class)
             .unwrap_or_else(|| "standard".into());
         tokio::spawn(async move {
-            let result = if is_microsandbox_runtime(&runtime_class) {
-                runtime::microsandbox::MicrosandboxRuntime::new()
-                    .stream_logs(&id, follow, tx.clone())
-                    .await
-            } else if is_firecracker_runtime(&runtime_class) {
-                runtime::firecracker::FirecrackerRuntime::new()
-                    .stream_logs(&id, follow, tx.clone())
-                    .await
-            } else {
-                runtime::containerd::ContainerdRuntime::new()
-                    .stream_logs(&id, follow, tx.clone())
-                    .await
-            };
+            let result = runtime::runtime_for(&runtime_class)
+                .stream_logs(&id, follow, tx.clone())
+                .await;
             if let Err(e) = result {
-                let _ = tx.send(Err(Status::internal(e.to_string()))).await;
+                let _ = tx.send(Err(e.into())).await;
             }
         });
 
@@ -386,21 +312,11 @@ impl SandboxService for NodeAgentService {
             .map(|meta| meta.runtime_class)
             .unwrap_or_else(|| "standard".into());
         tokio::spawn(async move {
-            let result = if is_microsandbox_runtime(&runtime_class) {
-                runtime::microsandbox::MicrosandboxRuntime::new()
-                    .exec_command(&id, command, tx.clone())
-                    .await
-            } else if is_firecracker_runtime(&runtime_class) {
-                Err(anyhow::anyhow!(
-                    "firecracker runtime does not support exec yet"
-                ))
-            } else {
-                runtime::containerd::ContainerdRuntime::new()
-                    .exec_command(&id, command, &exec_id, tx.clone())
-                    .await
-            };
+            let result = runtime::runtime_for(&runtime_class)
+                .exec_command(&id, command, &exec_id, tx.clone())
+                .await;
             if let Err(e) = result {
-                let _ = tx.send(Err(Status::internal(e.to_string()))).await;
+                let _ = tx.send(Err(e.into())).await;
             }
         });
 
@@ -415,31 +331,13 @@ impl SandboxService for NodeAgentService {
     ) -> Result<Response<CheckpointResponse>, Status> {
         let req = request.into_inner();
         tracing::info!(sandbox_id = req.id, "CheckpointSandbox");
-        if self
+        let runtime_class = self
             .get_meta(&req.id)
-            .map(|meta| is_microsandbox_runtime(&meta.runtime_class))
-            .unwrap_or(false)
-        {
-            let checkpoint_id = runtime::microsandbox::MicrosandboxRuntime::new()
-                .checkpoint_sandbox(&req.id)
-                .await
-                .map_err(|e| Status::internal(format!("checkpoint failed: {}", e)))?;
-            return Ok(Response::new(CheckpointResponse { checkpoint_id }));
-        }
-        if self
-            .get_meta(&req.id)
-            .map(|meta| is_firecracker_runtime(&meta.runtime_class))
-            .unwrap_or(false)
-        {
-            return Err(Status::unimplemented(
-                "firecracker runtime does not support checkpointing yet",
-            ));
-        }
-
-        let checkpoint_id = runtime::containerd::ContainerdRuntime::new()
+            .map(|meta| meta.runtime_class)
+            .unwrap_or_else(|| "standard".into());
+        let checkpoint_id = runtime::runtime_for(&runtime_class)
             .checkpoint_sandbox(&req.id)
-            .await
-            .map_err(|e| Status::internal(format!("checkpoint failed: {}", e)))?;
+            .await?;
 
         Ok(Response::new(CheckpointResponse { checkpoint_id }))
     }
@@ -451,23 +349,16 @@ impl SandboxService for NodeAgentService {
         request: Request<MigrateRequest>,
     ) -> Result<Response<MigrateResponse>, Status> {
         let req = request.into_inner();
-        if self
+        let runtime_class = self
             .get_meta(&req.id)
-            .map(|meta| is_microsandbox_runtime(&meta.runtime_class))
-            .unwrap_or(false)
-        {
-            return Err(Status::unimplemented(
-                "microsandbox runtime does not support live migration yet",
-            ));
-        }
-        if self
-            .get_meta(&req.id)
-            .map(|meta| is_firecracker_runtime(&meta.runtime_class))
-            .unwrap_or(false)
-        {
-            return Err(Status::unimplemented(
-                "firecracker runtime does not support live migration yet",
-            ));
+            .map(|meta| meta.runtime_class)
+            .unwrap_or_else(|| "standard".into());
+        let runtime = runtime::runtime_for(&runtime_class);
+        if !runtime.supports_migration() {
+            return Err(Status::unimplemented(format!(
+                "{} runtime does not support live migration yet",
+                runtime.name()
+            )));
         }
         tracing::info!(
             sandbox_id = req.id,
@@ -476,10 +367,7 @@ impl SandboxService for NodeAgentService {
         );
 
         // 1. Checkpoint locally.
-        let checkpoint_id = runtime::containerd::ContainerdRuntime::new()
-            .checkpoint_sandbox(&req.id)
-            .await
-            .map_err(|e| Status::internal(format!("checkpoint failed: {}", e)))?;
+        let checkpoint_id = runtime.checkpoint_sandbox(&req.id).await?;
 
         let checkpoint_path = format!(
             "/var/lib/fabric/checkpoints/{}/checkpoint.bin",
@@ -553,29 +441,13 @@ impl SandboxService for NodeAgentService {
         let previous = self.get_meta(&req.id);
         tracing::info!(sandbox_id = req.id, "PauseSandbox");
 
-        if previous
+        let runtime_class = previous
             .as_ref()
-            .map(|meta| is_microsandbox_runtime(&meta.runtime_class))
-            .unwrap_or(false)
-        {
-            runtime::microsandbox::MicrosandboxRuntime::new()
-                .pause_sandbox(&req.id)
-                .await
-                .map_err(|e| Status::internal(format!("pause failed: {}", e)))?;
-        } else if previous
-            .as_ref()
-            .map(|meta| is_firecracker_runtime(&meta.runtime_class))
-            .unwrap_or(false)
-        {
-            return Err(Status::unimplemented(
-                "firecracker runtime does not support pause yet",
-            ));
-        } else {
-            runtime::containerd::ContainerdRuntime::new()
-                .pause_sandbox(&req.id)
-                .await
-                .map_err(|e| Status::internal(format!("pause failed: {}", e)))?;
-        }
+            .map(|meta| meta.runtime_class.clone())
+            .unwrap_or_else(|| "standard".into());
+        runtime::runtime_for(&runtime_class)
+            .pause_sandbox(&req.id)
+            .await?;
 
         if self.mark_paused(&req.id).is_some() {
             if let Some(meta) = previous {
@@ -599,29 +471,13 @@ impl SandboxService for NodeAgentService {
         let previous = self.get_meta(&req.id);
         tracing::info!(sandbox_id = req.id, "ResumeSandbox");
 
-        if previous
+        let runtime_class = previous
             .as_ref()
-            .map(|meta| is_microsandbox_runtime(&meta.runtime_class))
-            .unwrap_or(false)
-        {
-            runtime::microsandbox::MicrosandboxRuntime::new()
-                .resume_sandbox(&req.id)
-                .await
-                .map_err(|e| Status::internal(format!("resume failed: {}", e)))?;
-        } else if previous
-            .as_ref()
-            .map(|meta| is_firecracker_runtime(&meta.runtime_class))
-            .unwrap_or(false)
-        {
-            return Err(Status::unimplemented(
-                "firecracker runtime does not support resume yet",
-            ));
-        } else {
-            runtime::containerd::ContainerdRuntime::new()
-                .resume_sandbox(&req.id)
-                .await
-                .map_err(|e| Status::internal(format!("resume failed: {}", e)))?;
-        }
+            .map(|meta| meta.runtime_class.clone())
+            .unwrap_or_else(|| "standard".into());
+        runtime::runtime_for(&runtime_class)
+            .resume_sandbox(&req.id)
+            .await?;
 
         if self.mark_resumed(&req.id).is_some() {
             if let Some(meta) = previous {
@@ -776,13 +632,4 @@ async fn serve_metrics() -> anyhow::Result<()> {
             }
         });
     }
-}
-
-fn is_microsandbox_runtime(runtime_class: &str) -> bool {
-    runtime_class.eq_ignore_ascii_case("microsandbox")
-}
-
-fn is_firecracker_runtime(runtime_class: &str) -> bool {
-    runtime_class.eq_ignore_ascii_case("firecracker")
-        || runtime_class.eq_ignore_ascii_case("microvm")
 }

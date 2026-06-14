@@ -1,9 +1,15 @@
-use containerd_client::services::v1::{
-    containers_client::ContainersClient, images_client::ImagesClient, tasks_client::TasksClient,
-    CheckpointTaskRequest, CreateContainerRequest, CreateTaskRequest, DeleteContainerRequest,
-    DeleteTaskRequest, ExecProcessRequest, GetImageRequest, KillRequest, PauseTaskRequest,
-    ResumeTaskRequest, StartRequest, WaitRequest,
+use anyhow::anyhow;
+use containerd_client::services::v1::snapshots::{
+    snapshots_client::SnapshotsClient, MountsRequest, PrepareSnapshotRequest, RemoveSnapshotRequest,
 };
+use containerd_client::services::v1::{
+    containers_client::ContainersClient, content_client::ContentClient,
+    images_client::ImagesClient, tasks_client::TasksClient, CheckpointTaskRequest,
+    CreateContainerRequest, CreateTaskRequest, DeleteContainerRequest, DeleteTaskRequest,
+    ExecProcessRequest, GetContainerRequest, GetImageRequest, KillRequest, PauseTaskRequest,
+    ReadContentRequest, ResumeTaskRequest, StartRequest, WaitRequest,
+};
+use containerd_client::types::Mount;
 use containerd_client::{connect, tonic::Request, with_namespace};
 use containerd_prost_types::Any;
 use std::time::Duration;
@@ -42,15 +48,21 @@ impl ContainerdRuntime {
     }
 
     fn normalize_image_ref(image: &str) -> String {
-        let first = image.split('/').next().unwrap_or_default();
-        let has_registry = first.contains('.') || first.contains(':') || first == "localhost";
-        if has_registry {
-            return image.to_string();
-        }
-        if image.contains('/') {
-            format!("docker.io/{}", image)
-        } else {
-            format!("docker.io/library/{}", image)
+        // Only the component *before the first '/'* can be a registry. A bare
+        // reference with no '/' (e.g. "alpine:3.19") is a Docker Hub library
+        // image — its ':' is a tag separator, not a registry port, so it must
+        // still be expanded to docker.io/library/<name>.
+        match image.split_once('/') {
+            Some((first, _)) => {
+                let has_registry =
+                    first.contains('.') || first.contains(':') || first == "localhost";
+                if has_registry {
+                    image.to_string()
+                } else {
+                    format!("docker.io/{}", image)
+                }
+            }
+            None => format!("docker.io/library/{}", image),
         }
     }
 
@@ -85,6 +97,153 @@ impl ContainerdRuntime {
             .with_label_values(&[&image])
             .observe(start.elapsed().as_secs_f64());
         Ok(())
+    }
+
+    // ── rootfs / snapshot plumbing ───────────────────────────────────────────
+    //
+    // containerd does not derive a container's rootfs from its `image` field on
+    // its own. To run a container you must (1) resolve the image's layer chain
+    // to a snapshot "chain ID", (2) Prepare an active snapshot from it, and (3)
+    // hand the resulting mounts to the task. Without this the container boots on
+    // an empty rootfs and init fails with `stat /bin/sh: no such file`.
+
+    /// Read a content-store blob (manifest/index/config) in full.
+    async fn read_blob(&self, digest: &str) -> anyhow::Result<Vec<u8>> {
+        let channel = connect(SOCKET).await?;
+        let mut content = ContentClient::new(channel);
+        let req = ReadContentRequest {
+            digest: digest.to_string(),
+            offset: 0,
+            size: 0,
+        };
+        let mut stream = content
+            .read(with_namespace!(req, NAMESPACE))
+            .await?
+            .into_inner();
+        let mut buf = Vec::new();
+        while let Some(chunk) = stream.message().await? {
+            buf.extend_from_slice(&chunk.data);
+        }
+        Ok(buf)
+    }
+
+    /// Resolve an image reference to the snapshot chain ID of its rootfs for the
+    /// host platform. Walks index → platform manifest → config → diff_ids.
+    async fn image_chain_id(&self, image: &str) -> anyhow::Result<String> {
+        let channel = connect(SOCKET).await?;
+        let mut images = ImagesClient::new(channel);
+        let get_req = GetImageRequest {
+            name: image.to_string(),
+        };
+        let resp = images.get(with_namespace!(get_req, NAMESPACE)).await?;
+        let target = resp
+            .into_inner()
+            .image
+            .and_then(|i| i.target)
+            .ok_or_else(|| anyhow!("image {} has no target descriptor", image))?;
+
+        // A multi-platform image points at an index; pick the matching manifest.
+        let mut manifest_digest = target.digest;
+        if target.media_type.contains("index") || target.media_type.contains("manifest.list") {
+            let index: serde_json::Value = serde_json::from_slice(&self.read_blob(&manifest_digest).await?)?;
+            let want_arch = match std::env::consts::ARCH {
+                "aarch64" => "arm64",
+                "x86_64" => "amd64",
+                other => other,
+            };
+            manifest_digest = index["manifests"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|m| {
+                    m["platform"]["architecture"] == want_arch && m["platform"]["os"] == "linux"
+                })
+                .and_then(|m| m["digest"].as_str())
+                .ok_or_else(|| anyhow!("no linux/{} manifest for {}", want_arch, image))?
+                .to_string();
+        }
+
+        let manifest: serde_json::Value = serde_json::from_slice(&self.read_blob(&manifest_digest).await?)?;
+        let config_digest = manifest["config"]["digest"]
+            .as_str()
+            .ok_or_else(|| anyhow!("manifest for {} has no config digest", image))?
+            .to_string();
+
+        let config: serde_json::Value = serde_json::from_slice(&self.read_blob(&config_digest).await?)?;
+        let diff_ids: Vec<String> = config["rootfs"]["diff_ids"]
+            .as_array()
+            .ok_or_else(|| anyhow!("image {} config has no diff_ids", image))?
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect();
+        if diff_ids.is_empty() {
+            return Err(anyhow!("image {} has no layers", image));
+        }
+        Ok(chain_id(&diff_ids))
+    }
+
+    /// Prepare an active, writable snapshot for `key` on top of the image's
+    /// `parent` chain. Idempotent: an existing snapshot is reused.
+    async fn prepare_snapshot(
+        &self,
+        key: &str,
+        parent: &str,
+        snapshotter: &str,
+    ) -> anyhow::Result<()> {
+        let channel = connect(SOCKET).await?;
+        let mut snaps = SnapshotsClient::new(channel);
+        let req = PrepareSnapshotRequest {
+            snapshotter: snapshotter.to_string(),
+            key: key.to_string(),
+            parent: parent.to_string(),
+            labels: Default::default(),
+        };
+        match snaps.prepare(with_namespace!(req, NAMESPACE)).await {
+            Ok(_) => Ok(()),
+            Err(status) if status.code() == containerd_client::tonic::Code::AlreadyExists => Ok(()),
+            Err(e) => Err(anyhow!("snapshot prepare failed: {}", e)),
+        }
+    }
+
+    /// Fetch the rootfs mounts for an already-prepared snapshot.
+    async fn snapshot_mounts(&self, key: &str, snapshotter: &str) -> anyhow::Result<Vec<Mount>> {
+        let channel = connect(SOCKET).await?;
+        let mut snaps = SnapshotsClient::new(channel);
+        let req = MountsRequest {
+            snapshotter: snapshotter.to_string(),
+            key: key.to_string(),
+        };
+        Ok(snaps
+            .mounts(with_namespace!(req, NAMESPACE))
+            .await?
+            .into_inner()
+            .mounts)
+    }
+
+    /// Look up the snapshotter recorded on a container (defaults to overlayfs).
+    async fn container_snapshotter(&self, id: &str) -> anyhow::Result<String> {
+        let channel = connect(SOCKET).await?;
+        let mut containers = ContainersClient::new(channel);
+        let get_req = GetContainerRequest { id: id.to_string() };
+        let resp = containers.get(with_namespace!(get_req, NAMESPACE)).await?;
+        Ok(resp
+            .into_inner()
+            .container
+            .map(|c| c.snapshotter)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "overlayfs".to_string()))
+    }
+
+    /// Best-effort removal of a sandbox's rootfs snapshot.
+    async fn remove_snapshot(&self, key: &str, snapshotter: &str) {
+        if let Ok(channel) = connect(SOCKET).await {
+            let mut snaps = SnapshotsClient::new(channel);
+            let req = RemoveSnapshotRequest {
+                snapshotter: snapshotter.to_string(),
+                key: key.to_string(),
+            };
+            let _ = snaps.remove(with_namespace!(req, NAMESPACE)).await;
+        }
     }
 
     /// Create a container record in containerd (does not start the process).
@@ -123,6 +282,11 @@ impl ContainerdRuntime {
             self.pull_image(&image).await?;
         }
 
+        // Resolve the image's layer chain and prepare a writable rootfs snapshot
+        // keyed by the sandbox id. Without this the container has no filesystem.
+        let chain = self.image_chain_id(&image).await?;
+        self.prepare_snapshot(id, &chain, sn).await?;
+
         // Set up log directory so stream_logs has a target immediately.
         tokio::fs::create_dir_all(Self::log_dir(id)).await?;
 
@@ -147,6 +311,8 @@ impl ContainerdRuntime {
                     ..Default::default()
                 }),
                 snapshotter: sn.to_string(),
+                // Bind the prepared snapshot so the task service resolves the rootfs.
+                snapshot_key: id.to_string(),
                 spec: Some(spec_any),
                 ..Default::default()
             }),
@@ -190,11 +356,17 @@ impl ContainerdRuntime {
         spawn_fifo_reader(stdout_fifo.clone(), stdout_log);
         spawn_fifo_reader(stderr_fifo.clone(), stderr_log);
 
+        // Resolve the rootfs mounts from the snapshot prepared at create time and
+        // hand them to the task — the shim mounts them as the container's rootfs.
+        let snapshotter = self.container_snapshotter(id).await?;
+        let rootfs = self.snapshot_mounts(id, &snapshotter).await?;
+
         let channel = connect(SOCKET).await?;
         let mut tasks_client = TasksClient::new(channel);
 
         let create_req = CreateTaskRequest {
             container_id: id.to_string(),
+            rootfs,
             stdout: stdout_fifo,
             stderr: stderr_fifo,
             ..Default::default()
@@ -458,6 +630,13 @@ impl ContainerdRuntime {
         let cni = CNIManager::new("/etc/cni/net.d".into(), "/opt/cni/bin".into());
         let _ = cni.teardown_sandbox_network(id);
 
+        // Capture the snapshotter before the container record is gone, so we can
+        // reclaim the rootfs snapshot afterwards.
+        let snapshotter = self
+            .container_snapshotter(id)
+            .await
+            .unwrap_or_else(|_| "overlayfs".to_string());
+
         let channel = connect(SOCKET).await?;
         let mut tasks_client = TasksClient::new(channel.clone());
         let mut containers_client = ContainersClient::new(channel);
@@ -487,6 +666,9 @@ impl ContainerdRuntime {
             .delete(with_namespace!(del_cont, NAMESPACE))
             .await;
 
+        // Reclaim the rootfs snapshot (best-effort).
+        self.remove_snapshot(id, &snapshotter).await;
+
         // Remove FIFOs; keep log files for post-mortem inspection.
         let _ = tokio::fs::remove_dir_all(Self::fifo_dir(id)).await;
 
@@ -495,6 +677,20 @@ impl ContainerdRuntime {
 }
 
 // ─── helpers ────────────────────────────────────────────────────────────────
+
+/// Compute the containerd snapshot chain ID from an image's layer diff IDs,
+/// matching `identity.ChainID`: fold each layer as
+/// `sha256(prev_chain + " " + diff_id)`.
+fn chain_id(diff_ids: &[String]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut chain = diff_ids[0].clone();
+    for next in &diff_ids[1..] {
+        let mut hasher = Sha256::new();
+        hasher.update(format!("{} {}", chain, next).as_bytes());
+        chain = format!("sha256:{:x}", hasher.finalize());
+    }
+    chain
+}
 
 /// Create a named pipe, ignoring EEXIST.
 fn mkfifo(path: &str) -> anyhow::Result<()> {
@@ -612,16 +808,48 @@ pub fn build_oci_spec(cpu_quota: i64, mem_bytes: i64, checkpoint_id: &str) -> se
         "ociVersion": "1.0.2",
         "process": {
             "user": { "uid": 0, "gid": 0 },
-            "args": ["/bin/sh"],
+            // The sandbox init must stay alive so the control plane can exec into
+            // it; a bare `/bin/sh` with no stdin exits immediately. Keep it parked.
+            "args": ["/bin/sh", "-c", "sleep 2147483647"],
             "env":  ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],
             "cwd":  "/",
             "noNewPrivileges": true,
         },
         "root": { "path": "rootfs", "readonly": false },
+        // The standard OCI mount set. Without /dev (and the device cgroup rules
+        // below) runc fails container init: "reopening /dev/null: permission denied".
+        "mounts": [
+            { "destination": "/proc", "type": "proc", "source": "proc" },
+            { "destination": "/dev", "type": "tmpfs", "source": "tmpfs",
+              "options": ["nosuid", "strictatime", "mode=755", "size=65536k"] },
+            { "destination": "/dev/pts", "type": "devpts", "source": "devpts",
+              "options": ["nosuid", "noexec", "newinstance", "ptmxmode=0666", "mode=0620", "gid=5"] },
+            { "destination": "/dev/shm", "type": "tmpfs", "source": "shm",
+              "options": ["nosuid", "noexec", "nodev", "mode=1777", "size=65536k"] },
+            { "destination": "/dev/mqueue", "type": "mqueue", "source": "mqueue",
+              "options": ["nosuid", "noexec", "nodev"] },
+            { "destination": "/sys", "type": "sysfs", "source": "sysfs",
+              "options": ["nosuid", "noexec", "nodev", "ro"] },
+        ],
         "linux": {
             "resources": {
                 "cpu":    { "quota": cpu_quota, "period": 100_000_u64 },
                 "memory": { "limit": mem_bytes },
+                // Deny all devices, then allow the standard character devices —
+                // matching the `runc spec` default. This is what lets the
+                // container open /dev/null, /dev/zero, /dev/urandom, etc.
+                "devices": [
+                    { "allow": false, "access": "rwm" },
+                    { "allow": true, "type": "c", "major": 1, "minor": 3, "access": "rwm" },
+                    { "allow": true, "type": "c", "major": 1, "minor": 5, "access": "rwm" },
+                    { "allow": true, "type": "c", "major": 1, "minor": 7, "access": "rwm" },
+                    { "allow": true, "type": "c", "major": 1, "minor": 8, "access": "rwm" },
+                    { "allow": true, "type": "c", "major": 1, "minor": 9, "access": "rwm" },
+                    { "allow": true, "type": "c", "major": 5, "minor": 0, "access": "rwm" },
+                    { "allow": true, "type": "c", "major": 5, "minor": 1, "access": "rwm" },
+                    { "allow": true, "type": "c", "major": 5, "minor": 2, "access": "rwm" },
+                    { "allow": true, "type": "c", "major": 136, "access": "rwm" },
+                ],
             },
             "namespaces": [
                 { "type": "pid"     },
@@ -687,6 +915,58 @@ mod tests {
         assert!(
             annotation.contains("ckpt-abc"),
             "annotation should reference checkpoint id"
+        );
+    }
+
+    #[test]
+    fn test_chain_id() {
+        // A single layer's chain ID is just its diff ID.
+        assert_eq!(
+            chain_id(&["sha256:aaaa".to_string()]),
+            "sha256:aaaa"
+        );
+        // Multiple layers fold deterministically into a fresh sha256 digest.
+        let two = chain_id(&["sha256:aaaa".to_string(), "sha256:bbbb".to_string()]);
+        assert!(two.starts_with("sha256:"));
+        assert_eq!(two.len(), "sha256:".len() + 64);
+        assert_eq!(
+            two,
+            chain_id(&["sha256:aaaa".to_string(), "sha256:bbbb".to_string()])
+        );
+        // Order matters — different layer order yields a different chain.
+        let swapped = chain_id(&["sha256:bbbb".to_string(), "sha256:aaaa".to_string()]);
+        assert_ne!(two, swapped);
+    }
+
+    #[test]
+    fn test_normalize_image_ref() {
+        // Bare library images: the tag colon must NOT be mistaken for a port.
+        assert_eq!(
+            ContainerdRuntime::normalize_image_ref("alpine:3.19"),
+            "docker.io/library/alpine:3.19"
+        );
+        assert_eq!(
+            ContainerdRuntime::normalize_image_ref("python"),
+            "docker.io/library/python"
+        );
+        // user/repo on Docker Hub.
+        assert_eq!(
+            ContainerdRuntime::normalize_image_ref("bitnami/redis:7.2"),
+            "docker.io/bitnami/redis:7.2"
+        );
+        // Already-qualified references pass through untouched.
+        assert_eq!(
+            ContainerdRuntime::normalize_image_ref("docker.io/library/alpine:3.19"),
+            "docker.io/library/alpine:3.19"
+        );
+        assert_eq!(
+            ContainerdRuntime::normalize_image_ref("ghcr.io/owner/img:v1"),
+            "ghcr.io/owner/img:v1"
+        );
+        // Private registry with an explicit port stays as-is.
+        assert_eq!(
+            ContainerdRuntime::normalize_image_ref("localhost:5000/img:dev"),
+            "localhost:5000/img:dev"
         );
     }
 

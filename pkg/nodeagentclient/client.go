@@ -3,6 +3,8 @@ package nodeagentclient
 import (
 	"context"
 	"fmt"
+	"io"
+	"strings"
 
 	pb "github.com/runtime-fabric/fabric/api/proto/v1"
 	"google.golang.org/grpc"
@@ -114,6 +116,62 @@ func (c *NodeAgentClient) DispatchResume(ctx context.Context, sandboxID string, 
 		})
 		return err
 	})
+}
+
+// ExecResult is the captured outcome of running a command inside a sandbox.
+type ExecResult struct {
+	Stdout   string
+	Stderr   string
+	ExitCode int
+}
+
+// DispatchExec runs a command inside a running sandbox and drains the streaming
+// response into a single result. The node agent streams stdout/stderr as data
+// chunks (exit_code 0) and terminates with one empty-data chunk carrying the
+// real exit code — see runtime::containerd::exec_command.
+func (c *NodeAgentClient) DispatchExec(
+	ctx context.Context,
+	sandboxID, tenantID string,
+	command []string,
+	env map[string]string,
+) (ExecResult, error) {
+	var res ExecResult
+	err := c.withClient(ctx, func(cl pb.SandboxServiceClient) error {
+		stream, err := cl.ExecCommand(ctx, &pb.ExecRequest{
+			Id:       sandboxID,
+			TenantId: tenantID,
+			Command:  command,
+			Env:      env,
+		})
+		if err != nil {
+			return err
+		}
+
+		var stdout, stderr strings.Builder
+		for {
+			msg, err := stream.Recv()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			// The terminating chunk has no data and carries the exit code.
+			if len(msg.Data) == 0 {
+				res.ExitCode = int(msg.ExitCode)
+				continue
+			}
+			if msg.IsStderr {
+				stderr.Write(msg.Data)
+			} else {
+				stdout.Write(msg.Data)
+			}
+		}
+		res.Stdout = stdout.String()
+		res.Stderr = stderr.String()
+		return nil
+	})
+	return res, err
 }
 
 // DispatchMigrate triggers checkpoint-and-stream on the source node.

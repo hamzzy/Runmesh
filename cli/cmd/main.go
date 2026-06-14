@@ -21,6 +21,7 @@ import (
 
 func main() {
 	serverAddr := flag.String("addr", "localhost:8080", "Control Plane address")
+	restURL := flag.String("rest", "http://localhost:8081", "Control Plane REST URL (for workflows)")
 	tenantID := flag.String("tenant", "default-tenant", "Tenant ID")
 	image := flag.String("image", "python:3.11", "Image to run")
 	runtime := flag.String("runtime", "standard", "Runtime class (standard, gvisor, sandboxed, firecracker, microvm, secure, wasm, microsandbox)")
@@ -139,6 +140,11 @@ func main() {
 				record.ID, record.Status, record.Tenant, record.Node, record.ExpiresAt)
 		}
 		_ = w.Flush()
+
+	case "workflow":
+		if err := runWorkflow(flag.Args()[1:], *restURL, *tenantID); err != nil {
+			log.Fatalf("workflow: %v", err)
+		}
 
 	default:
 		fmt.Printf("Unknown command: %s\n", command)

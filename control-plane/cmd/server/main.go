@@ -19,6 +19,7 @@ import (
 	"github.com/runtime-fabric/fabric/control-plane/internal/state"
 	"github.com/runtime-fabric/fabric/control-plane/internal/tracing"
 	"github.com/runtime-fabric/fabric/control-plane/internal/webhook"
+	"github.com/runtime-fabric/fabric/control-plane/internal/workflow"
 
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/grpc"
@@ -185,8 +186,18 @@ func main() {
 
 	log.Printf("Control Plane gRPC server listening on :%s", port)
 
+	// ── durable workflow engine ──────────────────────────────────────────────
+	// Each step runs in its own fresh sandbox via the control-plane handler.
+	wfStore := workflow.NewEtcdStore(etcdClient)
+	wfManager := workflow.NewManager(workflow.NewSandboxRunner(handler), wfStore)
+	// Resume anything a previous control-plane instance left unfinished.
+	if err := wfManager.RecoverIncomplete(ctx); err != nil {
+		log.Printf("Warning: workflow recovery failed: %v", err)
+	}
+
 	// ── REST + WebSocket server (:8081) ──────────────────────────────────────
 	restSrv := api.NewRESTServer(handler)
+	restSrv.SetWorkflowManager(wfManager)
 	go func() {
 		if err := restSrv.Serve(":8081"); err != nil {
 			log.Printf("REST server error: %v", err)

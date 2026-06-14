@@ -179,6 +179,13 @@ func (h *Handler) DestroyExpiredSandbox(ctx context.Context, id string) error {
 	return h.destroySandbox(ctx, id, tenantID)
 }
 
+// GetSandboxStatus returns the lifecycle status of a sandbox (PENDING, STARTING,
+// RUNNING, ERROR, ...). Used by the workflow runner to wait until a step's
+// sandbox is actually running before exec'ing into it.
+func (h *Handler) GetSandboxStatus(ctx context.Context, id string) (string, error) {
+	return h.store.GetSandbox(ctx, id)
+}
+
 // GetNode returns the node address for a sandbox after verifying tenant ownership.
 // Used by the gRPC layer to proxy streaming RPCs to the right node agent.
 func (h *Handler) GetNode(ctx context.Context, id string, tenantID string) (string, error) {
